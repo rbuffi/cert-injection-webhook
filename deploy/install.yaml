@@ -1,0 +1,229 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-injection-webhook
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.25
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: setup-ca-certs-image
+  namespace: cert-injection-webhook
+data:
+  image: ghcr.io/vmware-tanzu/cert-injection-webhook/setup-ca-certs:latest
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ca-cert
+  namespace: cert-injection-webhook
+data:
+  # Must be base64-encoded PEM data (webhook decodes this before injection).
+  ca.crt: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: http-proxy
+  namespace: cert-injection-webhook
+data:
+  value: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: https-proxy
+  namespace: cert-injection-webhook
+data:
+  value: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: no-proxy
+  namespace: cert-injection-webhook
+data:
+  value: ""
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cert-injection-webhook-tls
+  namespace: cert-injection-webhook
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cert-injection-webhook-sa
+  namespace: cert-injection-webhook
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cert-injection-webhook-role
+  namespace: cert-injection-webhook
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["cert-injection-webhook-tls"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cert-injection-webhook-role-binding
+  namespace: cert-injection-webhook
+subjects:
+  - kind: ServiceAccount
+    name: cert-injection-webhook-sa
+    namespace: cert-injection-webhook
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cert-injection-webhook-role
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cert-injection-webhook-cluster-role
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["mutatingwebhookconfigurations"]
+    resourceNames: ["defaults.webhook.cert-injection.tanzu.vmware.com"]
+    verbs: ["update", "delete"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["mutatingwebhookconfigurations"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cert-injection-webhook-cluster-role-binding
+subjects:
+  - kind: ServiceAccount
+    name: cert-injection-webhook-sa
+    namespace: cert-injection-webhook
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cert-injection-webhook-cluster-role
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cert-injection-webhook
+  namespace: cert-injection-webhook
+  labels:
+    app: cert-injection-webhook
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cert-injection-webhook
+  template:
+    metadata:
+      labels:
+        app: cert-injection-webhook
+    spec:
+      serviceAccountName: cert-injection-webhook-sa
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: ghcr.io/vmware-tanzu/cert-injection-webhook/cert-injection-webhook:latest
+          args:
+            # Configure at least one matcher. Add/remove -label or -annotation flags.
+            - -label=kpack.io/build
+          imagePullPolicy: Always
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: SETUP_CA_CERTS_IMAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: setup-ca-certs-image
+                  key: image
+            - name: SYSTEM_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - containerPort: 8443
+              name: webhook-port
+          volumeMounts:
+            - name: webhook-ca-cert
+              mountPath: /run/config_maps/ca_cert
+              readOnly: true
+            - name: http-proxy
+              mountPath: /run/config_maps/http_proxy
+              readOnly: true
+            - name: https-proxy
+              mountPath: /run/config_maps/https_proxy
+              readOnly: true
+            - name: no-proxy
+              mountPath: /run/config_maps/no_proxy
+              readOnly: true
+      volumes:
+        - name: webhook-ca-cert
+          configMap:
+            name: ca-cert
+        - name: http-proxy
+          configMap:
+            name: http-proxy
+        - name: https-proxy
+          configMap:
+            name: https-proxy
+        - name: no-proxy
+          configMap:
+            name: no-proxy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cert-injection-webhook
+  namespace: cert-injection-webhook
+spec:
+  selector:
+    app: cert-injection-webhook
+  ports:
+    - port: 443
+      targetPort: webhook-port
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: defaults.webhook.cert-injection.tanzu.vmware.com
+webhooks:
+  - name: defaults.webhook.cert-injection.tanzu.vmware.com
+    admissionReviewVersions: ["v1"]
+    clientConfig:
+      service:
+        name: cert-injection-webhook
+        namespace: cert-injection-webhook
+        path: /certinjectionwebhook
+        port: 443
+    failurePolicy: Ignore
+    matchPolicy: Exact
+    rules:
+      - operations: ["CREATE", "UPDATE"]
+        apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["pods"]
+    sideEffects: None

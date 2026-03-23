@@ -12,9 +12,11 @@ To begin contributing, please read the [contributing](CONTRIBUTING.md) doc.
 
 ## Installation and Usage
 
-The Cert Injection Webhook for Kubernetes is deployed using the [Carvel](https://carvel.dev/) tool suite.
+This repo provides a kubectl-only installation at `deploy/install.yaml`.
+The Carvel/kapp-based installation instructions below are optional.
 
-### Install using kapp controller
+### (Optional) Install using kapp controller
+Skip this section if you don't want to use `kapp` or `ytt`.
 If you would like to install with [Tanzu Community Edition](https://tanzucommunityedition.io/). See [this guide](packaging/README.md)
 1. Create an install namespace
    ```bash
@@ -124,38 +126,26 @@ If you would like to install with [Tanzu Community Edition](https://tanzucommuni
    kapp deploy -a cert-injection-webhook-package-install -n cert-injection-webhook-install -f <PATH-TO-PACKAGE-INSTALL-YAML>
    ```
 
-### Install using kapp
-Download the latest release of the cert-injection-webhook and get the imagevalues.yaml.
-Use the Carvel tools to install to your cluster.
+### Install using plain Kubernetes deployment YAMLs (no ytt/kapp)
+Use the static manifest bundle in `deploy/install.yaml` and apply it directly with `kubectl`.
+
+1. Edit `deploy/install.yaml`:
+   - set webhook image and setup-ca-certs image
+   - configure at least one matcher in deployment args (`-label=...` or `-annotation=...`)
+   - optionally set `http-proxy`, `https-proxy`, `no-proxy`
+   - optionally set `ca-cert` ConfigMap `ca.crt` to **base64-encoded** PEM certificate data
+
+2. Apply:
 
 ```bash
-$ ytt -f ./config \
-      -f <PATH-TO-IMAGEVALUES_YAML> \
-      -v ca_cert_data="some cert" \
-      --data-value-yaml labels="[label-1, label-2]" \
-      --data-value-yaml annotations="[annotation-1, annotation-2]" \
-      | kapp deploy -a cert-injection-webhook -f-
-```
-**Note**: You may provide labels, annotations, or both.
-
-If you would like to build the webhook and setup-ca-certs image yourself,
-use the [pack](https://github.com/buildpacks/pack) CLI.
-
-```bash
-$ pack build <webhook-image> -e BP_GO_TARGETS="./cmd/webhook" --builder paketobuildpacks/builder:base --publish
-$ pack build <setup-ca-certs-image> -e BP_GO_TARGETS="./cmd/setup-ca-certs" --builder paketobuildpacks/builder:base --publish
+kubectl apply -f deploy/install.yaml
 ```
 
-Then, use the Carvel tools to install to your cluster.
+3. Verify:
 
 ```bash
-$ ytt -f ./config \
-      -v webhook_image=<pod-webhook-image> \
-      -v setup_ca_certs_image=<setup-ca-certs-image> \
-      -v ca_cert_data="some cert" \
-      --data-value-yaml labels="[label-1, label-2]" \
-      --data-value-yaml annotations="[annotation-1, annotation-2]" \
-      | kapp deploy -a cert-injection-webhook -f-
+kubectl -n cert-injection-webhook get pods
+kubectl get mutatingwebhookconfiguration defaults.webhook.cert-injection.tanzu.vmware.com
 ```
 
 ### Usage
@@ -193,20 +183,7 @@ make sure the values yaml has a label with `kpack.io/build`. This will match on 
    ```
 
 ### Uninstall
-If installed using kapp controller:
-```bash
-kapp delete -a cert-injection-webhook-package-install -n cert-injection-webhook-install
-kapp delete -a cert-injection-webhook-package -n cert-injection-webhook-install
-kapp delete -a cert-injection-webhook-values -n cert-injection-webhook-install
- ````
+kubectl delete -f deploy/install.yaml
 
-You can also delete the namespace
-
-```bash
-kubectl delete namespace cert-injection-webhook-install
-```
-
-If installed using kapp:
-```bash
-kapp delete -a cert-injection-webhook
-```
+# Or delete the namespace (will remove all resources in it)
+# kubectl delete namespace cert-injection-webhook
